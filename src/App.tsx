@@ -36,6 +36,7 @@ import {
   type ClientAccount,
   type DebitRateMode,
   type Direction,
+  type EndDateMode,
   type Operation,
 } from './financeEngine';
 import { supabase } from './lib/supabase';
@@ -63,6 +64,8 @@ function normalizeClients(raw: unknown): ClientAccount[] {
       creditRate: Math.max(0, toNumber(item.creditRate)),
       cpfdRate: Math.max(0, toNumber(item.cpfdRate)),
       movementCommissionRate: Math.max(0, toNumber(item.movementCommissionRate)),
+      endDateMode: item.endDateMode === 'fixed' ? 'fixed' : 'today',
+      customEndDate: item.customEndDate ? String(item.customEndDate) : null,
       isClosed: Boolean(item.isClosed),
       closeDate: item.closeDate ? String(item.closeDate) : null,
       operations: Array.isArray(item.operations) ? item.operations : [],
@@ -79,6 +82,8 @@ interface ClientModalForm {
   initialType: Direction;
   initialDate: string;
   bankDays: string;
+  endDateMode: EndDateMode;
+  customEndDate: string;
   debitRateMode: DebitRateMode;
   debitRate: string;
   tmmMargin: string;
@@ -94,6 +99,8 @@ const DEFAULT_MODAL_FORM: ClientModalForm = {
   initialType: 'credit',
   initialDate: '',
   bankDays: '1',
+  endDateMode: 'today',
+  customEndDate: '',
   debitRateMode: 'fixed',
   debitRate: '11,5',
   tmmMargin: '4',
@@ -286,8 +293,15 @@ export default function App() {
     const editingClient = editingClientId
       ? clients.find((c) => c.id === editingClientId) ?? null
       : null;
-    let endRef = editingClient?.closeDate || getTodayFR();
-    if (editingClient && editingClient.operations.length > 0) {
+    let endRef =
+      clientForm.endDateMode === 'fixed' && parseDateFR(clientForm.customEndDate)
+        ? formatDateFR(clientForm.customEndDate)
+        : editingClient?.closeDate || getTodayFR();
+    if (
+      clientForm.endDateMode !== 'fixed' &&
+      editingClient &&
+      editingClient.operations.length > 0
+    ) {
       const endRefDt = parseDateFR(endRef);
       let maxMs = endRefDt ? endRefDt.getTime() : 0;
       for (const op of editingClient.operations) {
@@ -299,7 +313,13 @@ export default function App() {
       }
     }
     return listMonthsBetweenFR(clientForm.initialDate, endRef);
-  }, [clientForm.initialDate, editingClientId, clients]);
+  }, [
+    clientForm.initialDate,
+    clientForm.endDateMode,
+    clientForm.customEndDate,
+    editingClientId,
+    clients,
+  ]);
 
   // Mise à jour centralisée (la sauvegarde cloud debouncée se déclenche automatiquement)
   const updateClients = (updater: (prev: ClientAccount[]) => ClientAccount[]) => {
@@ -328,6 +348,8 @@ export default function App() {
       initialType: c.initialType,
       initialDate: c.initialDate,
       bankDays: String(c.bankDays),
+      endDateMode: c.endDateMode === 'fixed' ? 'fixed' : 'today',
+      customEndDate: c.customEndDate ?? '',
       debitRateMode: c.debitRateMode === 'variable' ? 'variable' : 'fixed',
       debitRate: String(c.debitRate),
       tmmMargin: String(c.tmmMargin ?? 4),
@@ -352,6 +374,23 @@ export default function App() {
       return;
     }
     const normInitDate = formatDateFR(parsedInitDate);
+
+    let normCustomEndDate: string | null = null;
+    if (clientForm.endDateMode === 'fixed') {
+      const parsedEndDate = parseDateFR(clientForm.customEndDate);
+      if (!parsedEndDate) {
+        setClientFormError("Date d'arrêté fixe invalide (format requis : jj/mm/aaaa).");
+        return;
+      }
+      if (parsedEndDate.getTime() < parsedInitDate.getTime()) {
+        setClientFormError(
+          `La date d'arrêté fixe doit être postérieure ou égale au ${normInitDate}.`
+        );
+        return;
+      }
+      normCustomEndDate = formatDateFR(parsedEndDate);
+    }
+
     const parsedMonthlyTmm: Record<string, number> = {};
     for (const [ym, valStr] of Object.entries(clientForm.monthlyTmm)) {
       if (valStr.trim() !== '') {
@@ -370,6 +409,8 @@ export default function App() {
                 initialType: clientForm.initialType,
                 initialDate: normInitDate,
                 bankDays: Math.max(0, Math.round(toNumber(clientForm.bankDays))),
+                endDateMode: clientForm.endDateMode,
+                customEndDate: normCustomEndDate,
                 debitRateMode: clientForm.debitRateMode,
                 debitRate: Math.max(0, toNumber(clientForm.debitRate)),
                 tmmMargin: Math.max(0, toNumber(clientForm.tmmMargin)),
@@ -389,6 +430,8 @@ export default function App() {
         initialType: clientForm.initialType,
         initialDate: normInitDate,
         bankDays: Math.max(0, Math.round(toNumber(clientForm.bankDays))),
+        endDateMode: clientForm.endDateMode,
+        customEndDate: normCustomEndDate,
         debitRateMode: clientForm.debitRateMode,
         debitRate: Math.max(0, toNumber(clientForm.debitRate)),
         tmmMargin: Math.max(0, toNumber(clientForm.tmmMargin)),
@@ -751,7 +794,7 @@ export default function App() {
             </div>
           ) : (
             <div className="space-y-4">
-              {/* 1. EN-TÊTE — SOLDE NET FINAL EN TRÈS GRAND + SOLDE BRUT EN PETIT */}
+              {/* 1. EN-TÊTE — SOLDE ARRÊTÉ AU JJ/MM/AAAA + SOLDE BRUT EN PETIT */}
               <section className="rounded-xl border border-slate-200 bg-white px-6 py-5 shadow-xs print-card">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
@@ -764,22 +807,30 @@ export default function App() {
                           <Lock className="h-3 w-3" />
                           Clôturé le {activeClient.closeDate}
                         </span>
+                      ) : activeClient.endDateMode === 'fixed' && activeClient.customEndDate ? (
+                        <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 ring-1 ring-indigo-200">
+                          Arrêté fixe
+                        </span>
                       ) : (
                         <span className="rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 ring-1 ring-sky-200">
                           En cours
                         </span>
                       )}
-                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
-                        <Calendar className="h-3 w-3 text-slate-400" />
-                        <span>Date du jour :</span>
-                        <span className="font-mono font-semibold text-slate-700 tabular-nums">
-                          {getTodayFR()}
+                    </div>
+
+                    {/* Titre clair : Solde arrêté au jj/mm/aaaa */}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 text-base font-bold text-[#0d1f3c] sm:text-lg">
+                      <Calendar className="h-4 w-4 shrink-0 text-sky-600" />
+                      <span>
+                        Solde arrêté au{' '}
+                        <span className="font-mono font-extrabold tracking-tight text-[#0d1f3c] tabular-nums">
+                          {statement.endDate}
                         </span>
                       </span>
                     </div>
 
                     {/* Solde Net Final en très grand */}
-                    <div className="mt-1.5 flex flex-wrap items-baseline gap-3">
+                    <div className="mt-1 flex flex-wrap items-baseline gap-3">
                       <div
                         className={`font-mono text-3xl font-extrabold tracking-tight tabular-nums sm:text-4xl ${
                           statement.soldeNetFinal < 0 ? 'text-rose-600' : 'text-emerald-600'
@@ -800,7 +851,7 @@ export default function App() {
                     </div>
 
                     {/* Solde Brut / Instantané en petit juste en dessous */}
-                    <div className="mt-1 text-xs text-slate-500">
+                    <div className="mt-1.5 text-xs text-slate-500">
                       Solde Brut / Instantané :{' '}
                       <strong
                         className={`font-mono ${
@@ -844,7 +895,7 @@ export default function App() {
                       className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5" />
-                      Taux
+                      Paramètres
                     </button>
                   </div>
                 </div>
@@ -969,10 +1020,16 @@ export default function App() {
                       <span className="font-bold text-emerald-800">
                         Arrêté définitif au {activeClient.closeDate}
                       </span>
+                    ) : activeClient.endDateMode === 'fixed' && activeClient.customEndDate ? (
+                      <span className="font-semibold text-slate-700">
+                        Arrêté fixe au{' '}
+                        <strong className="font-mono text-[#0d1f3c]">{statement.endDate}</strong>
+                      </span>
                     ) : (
                       <span className="font-semibold text-slate-700">
                         Arrêté provisoire au{' '}
                         <strong className="font-mono text-[#0d1f3c]">{statement.endDate}</strong>
+                        <span className="ml-1 text-slate-400">(aujourd’hui)</span>
                       </span>
                     )}
                   </div>
@@ -1280,7 +1337,7 @@ export default function App() {
       {/* Modal Nouveau / Modifier Client */}
       {clientModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 no-print">
-          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-2xl">
+          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-center justify-between rounded-t-xl bg-[#0d1f3c] px-5 py-3.5 text-white">
               <h3 className="text-sm font-bold">
                 {editingClientId ? 'Modifier le client' : 'Nouveau Client — Compte Courant'}
@@ -1377,6 +1434,74 @@ export default function App() {
                     className={`${inputCls} font-mono tabular-nums`}
                   />
                 </div>
+              </div>
+
+              {/* Date d'arrêté du compte : Jusqu'à aujourd'hui ou Date fixe */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700">Date d’arrêté du compte</span>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClientForm((p) => ({ ...p, endDateMode: 'today' }));
+                        setClientFormError('');
+                      }}
+                      className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                        clientForm.endDateMode === 'today'
+                          ? 'bg-[#0d1f3c] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Jusqu’à aujourd’hui
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClientForm((p) => ({ ...p, endDateMode: 'fixed' }));
+                        setClientFormError('');
+                      }}
+                      className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                        clientForm.endDateMode === 'fixed'
+                          ? 'bg-[#0d1f3c] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Date d’arrêté fixe
+                    </button>
+                  </div>
+                </div>
+
+                {clientForm.endDateMode === 'today' ? (
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                    <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                    <span>
+                      Calculé automatiquement jusqu’au{' '}
+                      <strong className="font-mono text-slate-700">{getTodayFR()}</strong>
+                    </span>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="mb-1 block font-semibold text-slate-700">
+                      Date d’arrêté fixe (jj/mm/aaaa)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={10}
+                      placeholder="ex: 31/03/2026"
+                      value={clientForm.customEndDate}
+                      onChange={(e) => {
+                        setClientForm((p) => ({
+                          ...p,
+                          customEndDate: maskDateFR(e.target.value, p.customEndDate),
+                        }));
+                        setClientFormError('');
+                      }}
+                      className={`${inputCls} font-mono tabular-nums`}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Mode de taux débiteur : Fixe ou Variable (TMM mensuel + marge) */}

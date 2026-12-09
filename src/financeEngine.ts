@@ -5,6 +5,7 @@
 
 export type Direction = 'credit' | 'debit';
 export type DebitRateMode = 'fixed' | 'variable';
+export type EndDateMode = 'today' | 'fixed';
 
 export interface Operation {
   id: string;
@@ -29,6 +30,8 @@ export interface ClientAccount {
   creditRate: number; // %
   cpfdRate: number; // %
   movementCommissionRate: number; // %
+  endDateMode?: EndDateMode; // 'today' par défaut, ou 'fixed' (date d'arrêté fixe)
+  customEndDate?: string | null; // jj/mm/aaaa si endDateMode === 'fixed'
   isClosed: boolean;
   closeDate: string | null; // jj/mm/aaaa si clôturé
   operations: Operation[];
@@ -322,17 +325,27 @@ export function computeAccountStatement(client: ClientAccount): AccountStatement
     };
   }
 
-  // Date d'arrêté : si clôturé (ou date manuelle définie) -> closeDate ; sinon -> date d'aujourd'hui
+  // Date d'arrêté :
+  // 1) si compte clôturé -> closeDate
+  // 2) sinon si mode date d'arrêté fixe -> customEndDate
+  // 3) sinon -> date d'aujourd'hui
+  const isFixedEnd =
+    !client.isClosed &&
+    client.endDateMode === 'fixed' &&
+    Boolean(client.customEndDate && parseDateFR(client.customEndDate));
+
   const endDate =
-    client.closeDate && parseDateFR(client.closeDate)
+    client.isClosed && client.closeDate && parseDateFR(client.closeDate)
       ? formatDateFR(client.closeDate)
+      : isFixedEnd
+      ? formatDateFR(client.customEndDate)
       : getTodayFR();
 
   const endDt = parseDateFR(endDate)!;
-  if (client.isClosed && endDt.getTime() < initDt.getTime()) {
+  if ((client.isClosed || isFixedEnd) && endDt.getTime() < initDt.getTime()) {
     return {
       valid: false,
-      error: "La date de clôture doit être postérieure ou égale à la date du solde initial.",
+      error: "La date d'arrêté doit être postérieure ou égale à la date du solde initial.",
       endDate,
       rows: [],
       totalDays: 0,
@@ -356,7 +369,7 @@ export function computeAccountStatement(client: ClientAccount): AccountStatement
 
   // Tri chronologique par Date de valeur (puis Date d'opération)
   const sortedOps = validOps
-    .filter((op) => (!client.isClosed ? true : op.valDt!.getTime() <= endDt.getTime()))
+    .filter((op) => (!(client.isClosed || isFixedEnd) ? true : op.valDt!.getTime() <= endDt.getTime()))
     .sort((a, b) => {
       const diffVal = a.valDt!.getTime() - b.valDt!.getTime();
       if (diffVal !== 0) return diffVal;
@@ -579,6 +592,8 @@ export function loadStoredClients(): ClientAccount[] {
       debitRateMode: c.debitRateMode === 'variable' ? 'variable' : 'fixed',
       tmmMargin: toNumber(c.tmmMargin),
       monthlyTmm: c.monthlyTmm && typeof c.monthlyTmm === 'object' ? c.monthlyTmm : {},
+      endDateMode: c.endDateMode === 'fixed' ? 'fixed' : 'today',
+      customEndDate: c.customEndDate ? String(c.customEndDate) : null,
     })) as ClientAccount[];
   } catch {
     return [];
