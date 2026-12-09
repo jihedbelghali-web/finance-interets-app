@@ -105,7 +105,6 @@ const DEFAULT_MODAL_FORM: ClientModalForm = {
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
 
   const [clients, setClients] = useState<ClientAccount[]>([]);
@@ -117,21 +116,15 @@ export default function App() {
   const skipNextSaveRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
-  // Authentification Supabase
+  // Authentification Supabase (session non persistée : connexion requise à chaque ouverture/rechargement)
   useEffect(() => {
     let mounted = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setSession(data.session ?? null);
-      setAuthLoading(false);
-    });
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!mounted) return;
       setSession(nextSession ?? null);
-      setAuthLoading(false);
     });
 
     return () => {
@@ -252,6 +245,7 @@ export default function App() {
       saveTimerRef.current = null;
     }
     await supabase.auth.signOut();
+    setSession(null);
   };
 
   // Modal Nouveau / Modifier Client
@@ -639,17 +633,6 @@ export default function App() {
       </div>
     </div>
   );
-
-  if (authLoading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 text-slate-600">
-        <div className="flex items-center gap-2.5 text-xs font-semibold">
-          <Loader2 className="h-4 w-4 animate-spin text-[#0d1f3c]" />
-          Chargement de votre espace...
-        </div>
-      </div>
-    );
-  }
 
   if (!session) {
     return <AuthScreen />;
