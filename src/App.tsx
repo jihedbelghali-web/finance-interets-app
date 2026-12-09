@@ -786,6 +786,13 @@ export default function App() {
                           En cours
                         </span>
                       )}
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
+                        <Calendar className="h-3 w-3 text-slate-400" />
+                        <span>Date du jour :</span>
+                        <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                          {getTodayFR()}
+                        </span>
+                      </span>
                     </div>
 
                     {/* Solde Net Final en très grand */}
