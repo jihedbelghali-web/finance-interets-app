@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import {
   Landmark,
   UserPlus,
@@ -14,9 +15,12 @@ import {
   Calendar,
   Menu,
   X,
+  LogOut,
+  Cloud,
+  CloudOff,
+  Loader2,
 } from 'lucide-react';
 import {
-  STORAGE_KEY,
   computeAccountStatement,
   computeValueDateFR,
   exportStatementCSV,
@@ -26,16 +30,45 @@ import {
   formatPct,
   getTodayFR,
   listMonthsBetweenFR,
-  loadStoredClients,
   maskDateFR,
   parseDateFR,
-  saveStoredClients,
   toNumber,
   type ClientAccount,
   type DebitRateMode,
   type Direction,
   type Operation,
 } from './financeEngine';
+import { supabase } from './lib/supabase';
+import AuthScreen from './components/AuthScreen';
+
+type SyncStatus = 'idle' | 'loading' | 'saving' | 'synced' | 'error';
+
+function normalizeClients(raw: unknown): ClientAccount[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((c) => {
+    const item = (c && typeof c === 'object' ? c : {}) as Partial<ClientAccount>;
+    return {
+      ...item,
+      id: String(item.id || `cli-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+      name: String(item.name || 'Client'),
+      initialAmount: Math.max(0, toNumber(item.initialAmount)),
+      initialType: item.initialType === 'debit' ? 'debit' : 'credit',
+      initialDate: String(item.initialDate || getTodayFR()),
+      bankDays: Math.max(0, Math.round(toNumber(item.bankDays ?? 1))),
+      debitRateMode: item.debitRateMode === 'variable' ? 'variable' : 'fixed',
+      debitRate: Math.max(0, toNumber(item.debitRate)),
+      tmmMargin: Math.max(0, toNumber(item.tmmMargin)),
+      monthlyTmm:
+        item.monthlyTmm && typeof item.monthlyTmm === 'object' ? item.monthlyTmm : {},
+      creditRate: Math.max(0, toNumber(item.creditRate)),
+      cpfdRate: Math.max(0, toNumber(item.cpfdRate)),
+      movementCommissionRate: Math.max(0, toNumber(item.movementCommissionRate)),
+      isClosed: Boolean(item.isClosed),
+      closeDate: item.closeDate ? String(item.closeDate) : null,
+      operations: Array.isArray(item.operations) ? item.operations : [],
+    };
+  });
+}
 
 const inputCls =
   'w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-[#0d1f3c] focus:ring-2 focus:ring-[#0d1f3c]/15 focus:outline-none';
@@ -71,9 +104,155 @@ const DEFAULT_MODAL_FORM: ClientModalForm = {
 };
 
 export default function App() {
-  const [clients, setClients] = useState<ClientAccount[]>(loadStoredClients);
-  const [activeId, setActiveId] = useState<string>(() => loadStoredClients()[0]?.id ?? '');
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+
+  const [clients, setClients] = useState<ClientAccount[]>([]);
+  const [activeId, setActiveId] = useState<string>('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Refs pour éviter d'écraser le cloud avant le chargement initial
+  const loadedUserIdRef = useRef<string | null>(null);
+  const skipNextSaveRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+
+  // Authentification Supabase
+  useEffect(() => {
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setSession(data.session ?? null);
+      setAuthLoading(false);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return;
+      setSession(nextSession ?? null);
+      setAuthLoading(false);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Chargement du workspace utilisateur depuis public.user_workspaces
+  const userId = session?.user?.id ?? null;
+
+  useEffect(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    if (!userId) {
+      loadedUserIdRef.current = null;
+      skipNextSaveRef.current = true;
+      setClients([]);
+      setActiveId('');
+      setSyncStatus('idle');
+      return;
+    }
+
+    if (loadedUserIdRef.current === userId) return;
+
+    let cancelled = false;
+    setSyncStatus('loading');
+
+    (async () => {
+      const { data, error } = await supabase
+        .from('user_workspaces')
+        .select('data')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (cancelled) return;
+
+      if (error) {
+        console.error('Erreur chargement workspace Supabase:', error);
+        setSyncStatus('error');
+        loadedUserIdRef.current = userId;
+        return;
+      }
+
+      if (data && data.data && typeof data.data === 'object') {
+        const loaded = normalizeClients((data.data as { clients?: unknown }).clients);
+        skipNextSaveRef.current = true;
+        loadedUserIdRef.current = userId;
+        setClients(loaded);
+        setActiveId(loaded[0]?.id ?? '');
+        setSyncStatus('synced');
+      } else {
+        // Nouvel utilisateur : initialiser sa ligne dans user_workspaces
+        skipNextSaveRef.current = true;
+        loadedUserIdRef.current = userId;
+        setClients([]);
+        setActiveId('');
+        const { error: initErr } = await supabase.from('user_workspaces').upsert(
+          {
+            user_id: userId,
+            data: { clients: [] },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id' }
+        );
+        setSyncStatus(initErr ? 'error' : 'synced');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  // Sauvegarde automatique avec debounce (500ms) dans public.user_workspaces
+  useEffect(() => {
+    if (!userId || loadedUserIdRef.current !== userId) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+
+    setSyncStatus('saving');
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+
+    saveTimerRef.current = window.setTimeout(async () => {
+      const { error } = await supabase.from('user_workspaces').upsert(
+        {
+          user_id: userId,
+          data: { clients },
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+      if (error) {
+        console.error('Erreur sauvegarde workspace Supabase:', error);
+        setSyncStatus('error');
+      } else {
+        setSyncStatus('synced');
+      }
+    }, 500);
+
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, [clients, userId]);
+
+  const handleSignOut = async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    await supabase.auth.signOut();
+  };
 
   // Modal Nouveau / Modifier Client
   const [clientModalOpen, setClientModalOpen] = useState(false);
@@ -128,13 +307,9 @@ export default function App() {
     return listMonthsBetweenFR(clientForm.initialDate, endRef);
   }, [clientForm.initialDate, editingClientId, clients]);
 
-  // Mise à jour centralisée + sauvegarde immédiate localStorage
+  // Mise à jour centralisée (la sauvegarde cloud debouncée se déclenche automatiquement)
   const updateClients = (updater: (prev: ClientAccount[]) => ClientAccount[]) => {
-    setClients((prev) => {
-      const next = updater(prev);
-      saveStoredClients(next);
-      return next;
-    });
+    setClients((prev) => updater(prev));
   };
 
   // --- Gestion Clients ---
@@ -248,11 +423,6 @@ export default function App() {
   };
 
   const handleResetAll = () => {
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore
-    }
     setClients([]);
     setActiveId('');
     setOpDate('');
@@ -470,6 +640,50 @@ export default function App() {
     </div>
   );
 
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100 text-slate-600">
+        <div className="flex items-center gap-2.5 text-xs font-semibold">
+          <Loader2 className="h-4 w-4 animate-spin text-[#0d1f3c]" />
+          Chargement de votre espace...
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return <AuthScreen />;
+  }
+
+  const syncBadge = (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+        syncStatus === 'saving' || syncStatus === 'loading'
+          ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
+          : syncStatus === 'error'
+          ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
+          : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+      }`}
+    >
+      {syncStatus === 'saving' || syncStatus === 'loading' ? (
+        <>
+          <Loader2 className="h-3 w-3 animate-spin" />
+          Enregistrement...
+        </>
+      ) : syncStatus === 'error' ? (
+        <>
+          <CloudOff className="h-3 w-3" />
+          Erreur synchro
+        </>
+      ) : (
+        <>
+          <Cloud className="h-3 w-3" />
+          Synchronisé
+        </>
+      )}
+    </span>
+  );
+
   return (
     <div className="flex min-h-screen bg-slate-100 text-slate-900">
       {/* Sidebar Desktop */}
@@ -491,8 +705,8 @@ export default function App() {
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Header Mobile */}
-        <header className="sticky top-0 z-30 flex items-center justify-between bg-[#0d1f3c] px-4 py-3 text-white lg:hidden no-print">
-          <div className="flex items-center gap-2">
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-2 bg-[#0d1f3c] px-4 py-3 text-white lg:hidden no-print">
+          <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -500,12 +714,40 @@ export default function App() {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <span className="text-xs font-bold">COMPTE COURANT</span>
+            <span className="truncate text-xs font-bold">
+              {activeClient ? activeClient.name : 'COMPTE COURANT'}
+            </span>
           </div>
-          {activeClient && (
-            <span className="max-w-[160px] truncate text-xs text-sky-200">{activeClient.name}</span>
-          )}
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[11px] font-semibold text-slate-100 hover:bg-white/20"
+            title="Déconnexion"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Quitter</span>
+          </button>
         </header>
+
+        {/* Barre supérieure utilisateur + synchronisation */}
+        <div className="border-b border-slate-200 bg-white/90 px-4 py-2 backdrop-blur-xs sm:px-6 lg:px-8 no-print">
+          <div className="mx-auto flex w-full max-w-[1380px] flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="truncate font-medium text-slate-600">
+                {session.user.email}
+              </span>
+              {syncBadge}
+            </div>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 lg:inline-flex"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Déconnexion
+            </button>
+          </div>
+        </div>
 
         <main className="mx-auto w-full max-w-[1380px] flex-1 px-4 py-5 sm:px-6 lg:px-8 print-full">
           {!activeClient || !statement ? (
