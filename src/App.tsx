@@ -23,6 +23,8 @@ import {
   RefreshCw,
   Eye,
   ArrowLeft,
+  ExternalLink,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   computeAccountStatement,
@@ -148,6 +150,12 @@ export default function App() {
   const skipNextSaveRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
+  // Mode consultation / impersonation admin (lecture seule, sans sauvegarde cloud)
+  const [impersonatedUser, setImpersonatedUser] = useState<RegisteredUserRow | null>(null);
+  const [impersonatingLoadingId, setImpersonatingLoadingId] = useState<string | null>(null);
+  const adminOwnClientsRef = useRef<ClientAccount[] | null>(null);
+  const adminOwnActiveIdRef = useRef<string>('');
+
   // Authentification Supabase (session non persistée : connexion requise à chaque ouverture/rechargement)
   useEffect(() => {
     let mounted = true;
@@ -235,7 +243,15 @@ export default function App() {
   }, [userId]);
 
   // Sauvegarde automatique avec debounce (500ms) dans public.user_workspaces
+  // Strictement désactivée tant que le mode impersonation admin est actif
   useEffect(() => {
+    if (impersonatedUser) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      return;
+    }
     if (!userId || loadedUserIdRef.current !== userId) return;
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
@@ -269,7 +285,7 @@ export default function App() {
         window.clearTimeout(saveTimerRef.current);
       }
     };
-  }, [clients, userId]);
+  }, [clients, userId, impersonatedUser]);
 
   const handleSignOut = async () => {
     if (saveTimerRef.current !== null) {
@@ -283,6 +299,10 @@ export default function App() {
     setAdminWorkspaceClients([]);
     setAdminWorkspaceUpdatedAt(null);
     setAdminWorkspaceError('');
+    setImpersonatedUser(null);
+    setImpersonatingLoadingId(null);
+    adminOwnClientsRef.current = null;
+    adminOwnActiveIdRef.current = '';
     await supabase.auth.signOut();
     setSession(null);
   };
@@ -343,6 +363,88 @@ export default function App() {
       }
     }
     setAdminWorkspaceLoading(false);
+  };
+
+  const exitImpersonation = () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const restored = [...(adminOwnClientsRef.current ?? [])];
+    const restoredActive = adminOwnActiveIdRef.current || restored[0]?.id || '';
+    skipNextSaveRef.current = true;
+    setImpersonatedUser(null);
+    setClients(restored);
+    setActiveId(restoredActive);
+    setOpDate('');
+    setOpLabel('');
+    setOpAmount('');
+    setOpError('');
+    adminOwnClientsRef.current = null;
+    adminOwnActiveIdRef.current = '';
+    setSyncStatus('synced');
+  };
+
+  const openImpersonatedInterface = async (userRow: RegisteredUserRow) => {
+    if (!isAdmin) return;
+    if (userRow.id === session?.user?.id) {
+      if (impersonatedUser) exitImpersonation();
+      closeAdminModal();
+      return;
+    }
+
+    setImpersonatingLoadingId(userRow.id);
+    setAdminError('');
+
+    // Sauvegarder en mémoire l'état de l'admin avant d'entrer en mode consultation
+    if (!impersonatedUser) {
+      if (saveTimerRef.current !== null && userId) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        await supabase.from('user_workspaces').upsert(
+          {
+            user_id: userId,
+            data: { clients },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id' }
+        );
+      }
+      adminOwnClientsRef.current = clients;
+      adminOwnActiveIdRef.current = activeId;
+    }
+
+    const { data, error } = await supabase.rpc('get_user_workspace_admin', {
+      target_user_id: userRow.id,
+    });
+
+    setImpersonatingLoadingId(null);
+
+    if (error) {
+      setAdminError(
+        error.message || "Impossible d'ouvrir l'interface de cet utilisateur."
+      );
+      return;
+    }
+
+    const rows = Array.isArray(data)
+      ? (data as { data?: { clients?: unknown } | null; updated_at?: string | null }[])
+      : [];
+    const first = rows[0];
+    const loadedClients =
+      first && first.data && typeof first.data === 'object'
+        ? normalizeClients(first.data.clients)
+        : [];
+
+    skipNextSaveRef.current = true;
+    setImpersonatedUser(userRow);
+    setClients(loadedClients);
+    setActiveId(loadedClients[0]?.id ?? '');
+    setOpDate('');
+    setOpLabel('');
+    setOpAmount('');
+    setOpError('');
+    closeAdminModal();
   };
 
   const closeAdminModal = () => {
@@ -789,7 +891,12 @@ export default function App() {
     return <AuthScreen />;
   }
 
-  const syncBadge = (
+  const syncBadge = impersonatedUser ? (
+    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-300">
+      <Eye className="h-3 w-3" />
+      Consultation (non enregistré)
+    </span>
+  ) : (
     <span
       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
         syncStatus === 'saving' || syncStatus === 'loading'
@@ -894,6 +1001,32 @@ export default function App() {
             </div>
           </div>
         </div>
+
+        {/* Bandeau Mode Admin (impersonation lecture seule) */}
+        {isAdmin && impersonatedUser && (
+          <div className="border-b border-amber-300 bg-amber-50 px-4 py-2.5 sm:px-6 lg:px-8 no-print">
+            <div className="mx-auto flex w-full max-w-[1380px] flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex min-w-0 items-center gap-2 text-amber-950">
+                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
+                <span className="truncate">
+                  <strong>Mode Admin :</strong> vous visualisez l’interface de{' '}
+                  <strong className="font-mono">{impersonatedUser.email || 'cet utilisateur'}</strong>
+                </span>
+                <span className="hidden text-[11px] text-amber-700 sm:inline">
+                  (sauvegarde cloud désactivée)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={exitImpersonation}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0d1f3c] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#16305a]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Revenir à mon compte
+              </button>
+            </div>
+          </div>
+        )}
 
         <main className="mx-auto w-full max-w-[1380px] flex-1 px-4 py-5 sm:px-6 lg:px-8 print-full">
           {!activeClient || !statement ? (
@@ -2166,14 +2299,29 @@ export default function App() {
                             {formatDateTimeFR(u.last_sign_in_at)}
                           </td>
                           <td className="whitespace-nowrap px-3 py-2 text-right">
-                            <button
-                              type="button"
-                              onClick={() => void fetchUserWorkspaceAdmin(u)}
-                              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0d1f3c] transition hover:border-[#0d1f3c]/30 hover:bg-slate-50"
-                            >
-                              <Eye className="h-3 w-3" />
-                              Voir les données
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void fetchUserWorkspaceAdmin(u)}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
+                              >
+                                <Eye className="h-3 w-3" />
+                                Voir les données
+                              </button>
+                              <button
+                                type="button"
+                                disabled={impersonatingLoadingId === u.id}
+                                onClick={() => void openImpersonatedInterface(u)}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[#0d1f3c] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#16305a] disabled:opacity-60"
+                              >
+                                {impersonatingLoadingId === u.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <ExternalLink className="h-3 w-3" />
+                                )}
+                                Ouvrir son interface
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
