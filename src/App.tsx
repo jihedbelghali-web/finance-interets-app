@@ -19,6 +19,8 @@ import {
   Cloud,
   CloudOff,
   Loader2,
+  Users,
+  RefreshCw,
 } from 'lucide-react';
 import {
   computeAccountStatement,
@@ -43,6 +45,27 @@ import { supabase } from './lib/supabase';
 import AuthScreen from './components/AuthScreen';
 
 type SyncStatus = 'idle' | 'loading' | 'saving' | 'synced' | 'error';
+
+const ADMIN_EMAIL = 'jihedbelghali@gmail.com';
+
+interface RegisteredUserRow {
+  id: string;
+  email: string | null;
+  created_at: string;
+  last_sign_in_at: string | null;
+}
+
+function formatDateTimeFR(iso: string | null): string {
+  if (!iso) return 'Jamais';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+}
 
 function normalizeClients(raw: unknown): ClientAccount[] {
   if (!Array.isArray(raw)) return [];
@@ -251,8 +274,38 @@ export default function App() {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
+    setAdminModalOpen(false);
+    setAdminUsers([]);
+    setAdminError('');
     await supabase.auth.signOut();
     setSession(null);
+  };
+
+  // Administration (strictement réservée à ADMIN_EMAIL)
+  const isAdmin = session?.user?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [adminUsers, setAdminUsers] = useState<RegisteredUserRow[]>([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState('');
+
+  const fetchRegisteredUsers = async () => {
+    if (!isAdmin) return;
+    setAdminLoading(true);
+    setAdminError('');
+    const { data, error } = await supabase.rpc('get_registered_users');
+    if (error) {
+      setAdminError(error.message || 'Impossible de charger la liste des comptes.');
+      setAdminUsers([]);
+    } else {
+      setAdminUsers(Array.isArray(data) ? (data as RegisteredUserRow[]) : []);
+    }
+    setAdminLoading(false);
+  };
+
+  const openAdminModal = () => {
+    if (!isAdmin) return;
+    setAdminModalOpen(true);
+    void fetchRegisteredUsers();
   };
 
   // Modal Nouveau / Modifier Client
@@ -764,14 +817,26 @@ export default function App() {
               </span>
               {syncBadge}
             </div>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 lg:inline-flex"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Déconnexion
-            </button>
+            <div className="flex items-center gap-2">
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={openAdminModal}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-[#0d1f3c]/30 hover:bg-slate-100 hover:text-[#0d1f3c]"
+                >
+                  <Users className="h-3.5 w-3.5 text-[#0d1f3c]" />
+                  Comptes inscrits
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 lg:inline-flex"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Déconnexion
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1740,6 +1805,97 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Administration : Comptes inscrits (strictement réservé à ADMIN_EMAIL) */}
+      {isAdmin && adminModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 no-print">
+          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between bg-[#0d1f3c] px-5 py-3.5 text-white">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-sky-300" />
+                <h3 className="text-sm font-bold">Comptes inscrits</h3>
+                {!adminLoading && !adminError && (
+                  <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-200">
+                    {adminUsers.length}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void fetchRegisteredUsers()}
+                  disabled={adminLoading}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-100 transition hover:bg-white/20 disabled:opacity-50"
+                  title="Actualiser"
+                >
+                  <RefreshCw className={`h-3 w-3 ${adminLoading ? 'animate-spin' : ''}`} />
+                  Actualiser
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminModalOpen(false)}
+                  className="cursor-pointer rounded p-1 text-slate-300 hover:bg-white/10"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 text-xs">
+              {adminLoading ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#0d1f3c]" />
+                  Chargement des comptes inscrits...
+                </div>
+              ) : adminError ? (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 font-semibold text-rose-700"
+                >
+                  {adminError}
+                </div>
+              ) : adminUsers.length === 0 ? (
+                <div className="py-10 text-center text-slate-400">
+                  Aucun compte inscrit trouvé.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-slate-200">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                        <th className="border-b border-slate-200 px-3 py-2.5 text-left">
+                          Adresse e-mail
+                        </th>
+                        <th className="border-b border-slate-200 px-3 py-2.5 text-left">
+                          Inscription
+                        </th>
+                        <th className="border-b border-slate-200 px-3 py-2.5 text-left">
+                          Dernière connexion
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {adminUsers.map((u) => (
+                        <tr key={u.id} className="hover:bg-slate-50/80">
+                          <td className="px-3 py-2.5 font-medium text-slate-800">
+                            {u.email || '—'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-slate-600 tabular-nums">
+                            {formatDateTimeFR(u.created_at)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-slate-600 tabular-nums">
+                            {formatDateTimeFR(u.last_sign_in_at)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
