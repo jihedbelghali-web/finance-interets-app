@@ -21,6 +21,8 @@ import {
   Loader2,
   Users,
   RefreshCw,
+  Eye,
+  ArrowLeft,
 } from 'lucide-react';
 import {
   computeAccountStatement,
@@ -277,6 +279,10 @@ export default function App() {
     setAdminModalOpen(false);
     setAdminUsers([]);
     setAdminError('');
+    setAdminSelectedUser(null);
+    setAdminWorkspaceClients([]);
+    setAdminWorkspaceUpdatedAt(null);
+    setAdminWorkspaceError('');
     await supabase.auth.signOut();
     setSession(null);
   };
@@ -287,6 +293,11 @@ export default function App() {
   const [adminUsers, setAdminUsers] = useState<RegisteredUserRow[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState('');
+  const [adminSelectedUser, setAdminSelectedUser] = useState<RegisteredUserRow | null>(null);
+  const [adminWorkspaceClients, setAdminWorkspaceClients] = useState<ClientAccount[]>([]);
+  const [adminWorkspaceUpdatedAt, setAdminWorkspaceUpdatedAt] = useState<string | null>(null);
+  const [adminWorkspaceLoading, setAdminWorkspaceLoading] = useState(false);
+  const [adminWorkspaceError, setAdminWorkspaceError] = useState('');
 
   const fetchRegisteredUsers = async () => {
     if (!isAdmin) return;
@@ -302,8 +313,52 @@ export default function App() {
     setAdminLoading(false);
   };
 
+  const fetchUserWorkspaceAdmin = async (userRow: RegisteredUserRow) => {
+    if (!isAdmin) return;
+    setAdminSelectedUser(userRow);
+    setAdminWorkspaceLoading(true);
+    setAdminWorkspaceError('');
+    setAdminWorkspaceClients([]);
+    setAdminWorkspaceUpdatedAt(null);
+
+    const { data, error } = await supabase.rpc('get_user_workspace_admin', {
+      target_user_id: userRow.id,
+    });
+
+    if (error) {
+      setAdminWorkspaceError(
+        error.message || "Impossible de charger l'espace de travail de cet utilisateur."
+      );
+    } else {
+      const rows = Array.isArray(data)
+        ? (data as { data?: { clients?: unknown } | null; updated_at?: string | null }[])
+        : [];
+      const first = rows[0];
+      if (first && first.data && typeof first.data === 'object') {
+        setAdminWorkspaceClients(normalizeClients(first.data.clients));
+        setAdminWorkspaceUpdatedAt(first.updated_at ?? null);
+      } else {
+        setAdminWorkspaceClients([]);
+        setAdminWorkspaceUpdatedAt(null);
+      }
+    }
+    setAdminWorkspaceLoading(false);
+  };
+
+  const closeAdminModal = () => {
+    setAdminModalOpen(false);
+    setAdminSelectedUser(null);
+    setAdminWorkspaceClients([]);
+    setAdminWorkspaceUpdatedAt(null);
+    setAdminWorkspaceError('');
+  };
+
   const openAdminModal = () => {
     if (!isAdmin) return;
+    setAdminSelectedUser(null);
+    setAdminWorkspaceClients([]);
+    setAdminWorkspaceUpdatedAt(null);
+    setAdminWorkspaceError('');
     setAdminModalOpen(true);
     void fetchRegisteredUsers();
   };
@@ -1809,34 +1864,68 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal Administration : Comptes inscrits (strictement réservé à ADMIN_EMAIL) */}
+      {/* Modal Administration : Comptes inscrits & lecture seule workspace (strictement réservé à ADMIN_EMAIL) */}
       {isAdmin && adminModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 no-print">
-          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-center justify-between bg-[#0d1f3c] px-5 py-3.5 text-white">
-              <div className="flex items-center gap-2">
-                <Users className="h-4 w-4 text-sky-300" />
-                <h3 className="text-sm font-bold">Comptes inscrits</h3>
-                {!adminLoading && !adminError && (
-                  <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-200">
-                    {adminUsers.length}
-                  </span>
+          <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between gap-2 bg-[#0d1f3c] px-5 py-3.5 text-white">
+              <div className="flex min-w-0 items-center gap-2">
+                {adminSelectedUser ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminSelectedUser(null);
+                        setAdminWorkspaceError('');
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[11px] font-semibold text-slate-100 hover:bg-white/20"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      Retour
+                    </button>
+                    <h3 className="truncate text-sm font-bold">
+                      {adminSelectedUser.email || 'Utilisateur'}
+                    </h3>
+                    <span className="shrink-0 rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                      Lecture seule
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Users className="h-4 w-4 text-sky-300" />
+                    <h3 className="text-sm font-bold">Comptes inscrits</h3>
+                    {!adminLoading && !adminError && (
+                      <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-200">
+                        {adminUsers.length}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => void fetchRegisteredUsers()}
-                  disabled={adminLoading}
+                  onClick={() =>
+                    adminSelectedUser
+                      ? void fetchUserWorkspaceAdmin(adminSelectedUser)
+                      : void fetchRegisteredUsers()
+                  }
+                  disabled={adminSelectedUser ? adminWorkspaceLoading : adminLoading}
                   className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-100 transition hover:bg-white/20 disabled:opacity-50"
                   title="Actualiser"
                 >
-                  <RefreshCw className={`h-3 w-3 ${adminLoading ? 'animate-spin' : ''}`} />
+                  <RefreshCw
+                    className={`h-3 w-3 ${
+                      (adminSelectedUser ? adminWorkspaceLoading : adminLoading)
+                        ? 'animate-spin'
+                        : ''
+                    }`}
+                  />
                   Actualiser
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAdminModalOpen(false)}
+                  onClick={closeAdminModal}
                   className="cursor-pointer rounded p-1 text-slate-300 hover:bg-white/10"
                 >
                   <X className="h-4 w-4" />
@@ -1845,7 +1934,191 @@ export default function App() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 text-xs">
-              {adminLoading ? (
+              {adminSelectedUser ? (
+                adminWorkspaceLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-10 text-slate-500">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#0d1f3c]" />
+                    Chargement de l’espace de travail...
+                  </div>
+                ) : adminWorkspaceError ? (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 font-semibold text-rose-700"
+                  >
+                    {adminWorkspaceError}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] text-slate-600">
+                      <span>
+                        Clients enregistrés :{' '}
+                        <strong className="font-mono text-[#0d1f3c]">
+                          {adminWorkspaceClients.length}
+                        </strong>
+                      </span>
+                      <span>
+                        Dernière sauvegarde :{' '}
+                        <strong className="font-mono text-slate-700">
+                          {adminWorkspaceUpdatedAt
+                            ? formatDateTimeFR(adminWorkspaceUpdatedAt)
+                            : 'Aucune donnée enregistrée'}
+                        </strong>
+                      </span>
+                    </div>
+
+                    {adminWorkspaceClients.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-slate-200 py-10 text-center text-slate-400">
+                        Cet utilisateur n’a enregistré aucun client pour le moment.
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {adminWorkspaceClients.map((c) => {
+                          const st = computeAccountStatement(c);
+                          return (
+                            <div
+                              key={c.id}
+                              className="overflow-hidden rounded-lg border border-slate-200 bg-white"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-4 py-3">
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-bold text-[#0d1f3c]">
+                                      {c.name}
+                                    </span>
+                                    {c.isClosed && c.closeDate ? (
+                                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                                        Clôturé le {c.closeDate}
+                                      </span>
+                                    ) : c.endDateMode === 'fixed' && c.customEndDate ? (
+                                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200">
+                                        Arrêté fixe au {c.customEndDate}
+                                      </span>
+                                    ) : (
+                                      <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200">
+                                        Arrêté au {st.endDate}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                                    <span>
+                                      Solde initial ({c.initialDate}) :{' '}
+                                      <strong className="font-mono text-slate-700">
+                                        {c.initialType === 'debit' ? '−' : '+'}
+                                        {formatDT(c.initialAmount)}
+                                      </strong>
+                                    </span>
+                                    <span>
+                                      Taux déb. :{' '}
+                                      <strong className="font-mono text-slate-700">
+                                        {c.debitRateMode === 'variable'
+                                          ? `TMM + ${formatPct(c.tmmMargin ?? 0, 2)}`
+                                          : formatPct(c.debitRate, 2)}
+                                      </strong>
+                                    </span>
+                                    <span>
+                                      CPFD :{' '}
+                                      <strong className="font-mono text-slate-700">
+                                        {formatPct(c.cpfdRate, 3)}
+                                      </strong>
+                                    </span>
+                                    <span>
+                                      Comm. mvt :{' '}
+                                      <strong className="font-mono text-slate-700">
+                                        {formatPct(c.movementCommissionRate, 3)}
+                                      </strong>
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {st.valid && (
+                                  <div className="flex items-center gap-3 text-right">
+                                    <div>
+                                      <div className="text-[10px] text-slate-400 uppercase">
+                                        Agios TTC
+                                      </div>
+                                      <div className="font-mono text-xs font-bold text-rose-700 tabular-nums">
+                                        {formatDT(st.totalAgiosTTC)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <div className="text-[10px] text-slate-400 uppercase">
+                                        Solde Net Final
+                                      </div>
+                                      <div
+                                        className={`font-mono text-xs font-extrabold tabular-nums ${
+                                          st.soldeNetFinal < 0
+                                            ? 'text-rose-700'
+                                            : 'text-emerald-700'
+                                        }`}
+                                      >
+                                        {st.soldeNetFinal < 0 ? '−' : '+'}
+                                        {formatDT(Math.abs(st.soldeNetFinal))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              {c.operations.length === 0 ? (
+                                <div className="px-4 py-3 text-[11px] text-slate-400">
+                                  Aucune opération enregistrée pour ce client.
+                                </div>
+                              ) : (
+                                <div className="overflow-x-auto">
+                                  <table className="w-full border-collapse text-[11px]">
+                                    <thead>
+                                      <tr className="border-b border-slate-100 bg-slate-50/50 text-[10px] font-semibold text-slate-500 uppercase">
+                                        <th className="px-3 py-2 text-left">Date d’op.</th>
+                                        <th className="px-3 py-2 text-left">Date valeur</th>
+                                        <th className="px-3 py-2 text-left">Libellé</th>
+                                        <th className="px-3 py-2 text-center">Nature</th>
+                                        <th className="px-3 py-2 text-right">Montant (DT)</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {c.operations.map((op) => (
+                                        <tr key={op.id}>
+                                          <td className="whitespace-nowrap px-3 py-1.5 font-mono text-slate-500">
+                                            {op.opDate}
+                                          </td>
+                                          <td className="whitespace-nowrap px-3 py-1.5 font-mono font-semibold text-slate-700">
+                                            {op.valueDate}
+                                          </td>
+                                          <td className="px-3 py-1.5 text-slate-800">{op.label}</td>
+                                          <td className="px-3 py-1.5 text-center">
+                                            <span
+                                              className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                                op.type === 'credit'
+                                                  ? 'bg-emerald-50 text-emerald-700'
+                                                  : 'bg-rose-50 text-rose-700'
+                                              }`}
+                                            >
+                                              {op.type === 'credit' ? 'Crédit' : 'Débit'}
+                                            </span>
+                                          </td>
+                                          <td
+                                            className={`whitespace-nowrap px-3 py-1.5 text-right font-mono font-semibold tabular-nums ${
+                                              op.type === 'credit'
+                                                ? 'text-emerald-700'
+                                                : 'text-rose-700'
+                                            }`}
+                                          >
+                                            {formatDT(op.amount, false)}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              ) : adminLoading ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-slate-500">
                   <Loader2 className="h-4 w-4 animate-spin text-[#0d1f3c]" />
                   Chargement des comptes inscrits...
@@ -1875,6 +2148,9 @@ export default function App() {
                         <th className="border-b border-slate-200 px-3 py-2.5 text-left">
                           Dernière connexion
                         </th>
+                        <th className="border-b border-slate-200 px-3 py-2.5 text-right">
+                          Espace
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1888,6 +2164,16 @@ export default function App() {
                           </td>
                           <td className="whitespace-nowrap px-3 py-2.5 font-mono text-slate-600 tabular-nums">
                             {formatDateTimeFR(u.last_sign_in_at)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => void fetchUserWorkspaceAdmin(u)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0d1f3c] transition hover:border-[#0d1f3c]/30 hover:bg-slate-50"
+                            >
+                              <Eye className="h-3 w-3" />
+                              Voir les données
+                            </button>
                           </td>
                         </tr>
                       ))}
